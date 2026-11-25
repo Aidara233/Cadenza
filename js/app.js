@@ -1,5 +1,8 @@
 // Cadenza · app — boot, routing, connection, global streams, keyboard.
 import { $, $$, h, swap, store, toast, fmtNum } from "./util.js";
+// ⚠️ 页面自己的版本号在 `js/version.js` 里（发布时盖章写入），**不是**这里的一个字面量：
+// 它与核心从 `/info` 报的 `coreVersion` 是**两条线**，各自读各自的（见那个文件顶上的注释）。
+import { VERSION } from "./version.js";
 import { Core, resolveCore, setActiveCore } from "./core.js";
 import { app, loadRegistries, refreshSessions, refreshPresets, onGlobalEvent, setCurrent, scheduleRefresh, resetSubscriptions, phaseOf } from "./model.js";
 import { mountStage, newSessionDialog, focusComposer, setStageScreen } from "./stage.js";
@@ -12,7 +15,6 @@ import { mountRunState } from "./runstate.js";
 import { openPalette } from "./palette.js";
 
 const VIEWS = ["stage", "score", "ledger", "greenroom"];
-const VERSION = "1.2.0";
 const ON_SHOW = { score: scoreShown, ledger: ledgerShown, greenroom: greenRoomShown };
 
 async function boot() {
@@ -329,11 +331,14 @@ function renderStatus() {
   const i = app.core?.info;
   tag("L:status:swap");
   swap(sb,
-    h("span.sb-item.sb-brand", "Cadenza ", h("b", VERSION)),
+    // ⚠️ **这一格是「页面自己」的版本**：`js/version.js`，发布时盖章写入；源码目录里是 `dev`
+    // （= 没被盖过章，不是一个版本号）。下面 `sb-ver` 那格是**核心**自报的 `coreVersion`。
+    // 两条版本线各跑各的、允许不同 ⇒ 两个数字都必须带上「是谁的」，否则并排就是一道猜谜。
+    h("span.sb-item.sb-brand", { title: `页面版本 ${VERSION}（发布时由 publish.ps1 盖章；源码目录里是 dev）` }, "Cadenza ", h("b", VERSION)),
     // 代理模式下这里印的是**页面在打的地址**（同源的 /core），上游那一格在后台「系统」页；
     // 印 `base` 会在代理模式下变成一个空串，看起来像「没连上任何地方」。
     h("span.sb-item.sb-core", app.core?.via === "head" ? "经 Cadenza 进程 " : "核心 ", h("b", app.core?.displayUrl || "—")),
-    i ? h("span.sb-item.sb-ver", "v", h("b", i.coreVersion)) : null,
+    i ? h("span.sb-item.sb-ver", { title: "核心自报的版本（`GET /info` 的 coreVersion）；与页面版本是两条线" }, "核心 v", h("b", i.coreVersion)) : null,
     // 只在核心说「要 token」时才占一格——默认不校验的核心上多一格就是噪音。
     // ⚠️ 头自己带 token 时页面这一格没有「要求」可言：它该说的是「由谁交」。
     i?.authRequired ? h("span.sb-item", "鉴权 ", h("b", app.core.authOwner === "head" ? "进程代持" : app.core.token ? "已带" : "要 token")) : null,

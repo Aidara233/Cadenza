@@ -1,6 +1,6 @@
 ﻿# Cadenza 的发布包：一份能直接摆到任意静态宿主上的页面。
 #
-#   powershell -NoProfile -ExecutionPolicy Bypass -File publish.ps1 [-Version 1.2.0]
+#   powershell -NoProfile -ExecutionPolicy Bypass -File publish.ps1 [-Version <版本>]
 #
 # 产物：publish\cadenza-<version>.zip
 #
@@ -27,14 +27,22 @@ Copy-Item (Join-Path $root "serve.py") $stage -Force
 Copy-Item (Join-Path $root "README.md") $stage -Force
 
 # 判据：页面、样式、脚本、启动脚本都得在（少一个就是「发布成功但打不开」）。
-foreach ($required in @("index.html", "css\base.css", "js\app.js", "serve.ps1", "serve.sh", "serve.py")) {
+foreach ($required in @("index.html", "css\base.css", "js\app.js", "js\version.js", "serve.ps1", "serve.sh", "serve.py")) {
     if (-not (Test-Path (Join-Path $stage $required))) { throw "产物不全：缺 $required" }
 }
 
-# 版本自检：页面里的 VERSION 与本包的版本号必须是同一个数（两份副本，漂了很难发现）。
-$appJs = Get-Content (Join-Path $stage "js\app.js") -Raw
-if ($appJs -notmatch "const VERSION = `"$([regex]::Escape($Version))`";") {
-    throw "js\app.js 里的 VERSION 不是 $Version —— 先改它，再打包（否则页面底栏会报错版本号）"
+# 盖章：页面自己的版本号由**这一次发布**写进产物里的 `js\version.js`。
+# ⚠️ 仓里那份恒为 "dev"（= 没被发布脚本盖过章，不是一个版本号）⇒ 手改它是**第二份真相**，
+# 而它漂了的表现是底栏报一个和包名对不上的数。这里不「校验它等于 -Version」，而是**直接写对**。
+# ⚠️ 盖完**读回来**再校验：写歪了会变成「打包成功、底栏报 dev」——那是「我改了、你说没效果」
+# 那四种成因里最难发现的一种。
+$stampPath = Join-Path $stage "js\version.js"
+$stampUtf8 = New-Object System.Text.UTF8Encoding($false)
+$stampBody = [System.IO.File]::ReadAllText($stampPath, [System.Text.Encoding]::UTF8)
+$stampBody = [regex]::Replace($stampBody, 'export const VERSION = "[^"]*";', "export const VERSION = `"$Version`";")
+[System.IO.File]::WriteAllText($stampPath, $stampBody, $stampUtf8)
+if ([System.IO.File]::ReadAllText($stampPath, [System.Text.Encoding]::UTF8) -notmatch "export const VERSION = `"$([regex]::Escape($Version))`";") {
+    throw "盖章没写成：$stampPath 里不是 $Version —— 产物底栏会报 dev"
 }
 
 $zip = Join-Path $out "cadenza-$Version.zip"
