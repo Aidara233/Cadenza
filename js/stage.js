@@ -185,7 +185,9 @@ export const STATUS = {
 
 // 节目单以稳定 key 协调 DOM；普通状态更新会保留行和行内按钮，避免 hover 目标被移除。
 const rowSig = (r) => [
-  phaseOf(r.sessionId), r.title, r.parentSessionId, app.sessions.get(r.parentSessionId)?.title, r.turn,
+  // ⚠️ `unreadable` 那一格**必须在签名里**：从「读不出来」变成读得出来时，`phaseOf` 两面
+  // 都是 `idle`、`title` 两面都可能同形（都是 null）⇒ 少了它，那一行会一直停在旧画法。
+  r.unreadable || "", phaseOf(r.sessionId), r.title, r.parentSessionId, app.sessions.get(r.parentSessionId)?.title, r.turn,
   r.retry ? r.retry.attempt + "/" + r.retry.max + "/" + r.retry.reason : "",
   r.doneAt || 0, r.lastError ? r.lastError.at : 0, r.active ? 1 : 0,
   r.goal && r.goal.active ? 1 : 0, S.archived.has(r.sessionId) ? 1 : 0,
@@ -409,6 +411,8 @@ export const isArchived = isArchivedInModel;
 // bobDelay 现在住在 js/beat.js（节拍可调，相位对齐也在那里）
 
 function sessionRow(r, depth = 0, orphan = false, kids = { count: 0, drawable: 0, open: true, waiting: 0, running: 0 }) {
+  // ⚠️ 核心说这一行的 `spec.json` 读不出来时，画成它自己那一行（见 `unreadableRow`）。
+  if (r.unreadable) return unreadableRow(r, depth);
   const st = STATUS[phaseOf(r.sessionId)] || STATUS.idle;
   const cur = r.sessionId === app.current;
   const label = r.retry ? `重奏 ${r.retry.attempt}/${r.retry.max}` : st.label;
@@ -465,6 +469,47 @@ function sessionRow(r, depth = 0, orphan = false, kids = { count: 0, drawable: 0
       st.cls === "tool" ? h("span.pr-tool", { title: "工具调用中", "aria-hidden": "true" }, "𝄀") : null,
       r.active ? h("span.pr-live", { "aria-label": "已载入", title: "已载入内存" }) : null));
   (S.runtimeNodes || (S.runtimeNodes = new Map())).set(r.sessionId, runtime);
+  return li;
+}
+
+/**
+ * ⚠️ **「读不出来」的那一行**（`GET /sessions` 的 `unreadable` 那格，核心 2026-11-25 起会带）。
+ *
+ * 这不是「会话没了」：核心只是读不动那一份 `spec.json`（版本比它新 / 文件坏了），
+ * `history.jsonl` 一条都没少。⇒ 三件刻意的事：
+ *   · **点它不打开会话**（打开要去拉 `/sessions/{id}/state`，那条路对读不出来的会话注定失败）
+ *     ——改成一句话把原因与处置说清楚，别让人点了才看到一个 500。
+ *   · **不画小节号**：核心交的 `turn` 是 null（读不出来就是**没有**这份事实），画成 0 是猜。
+ *   · **仍然留一个空的 `.pr-runtime`**：`tickRuntime` 按 id 找那个节点，找不到会对 null 取
+ *     `textContent`（那会让节目单每秒崩一次）。占位比在每处加判空更稳。
+ *
+ * ⚠️ 类名沿用 `st-idle` + `errored`（同一相位在哪儿都是同一个颜色，见 `STATUS` 那段注释），
+ * 不新造一套配色：这一行的区别在**文字**，不在颜色。
+ */
+function unreadableRow(r, depth = 0) {
+  const id = r.sessionId;
+  const newer = r.unreadable === "按更新的格式写的";
+  const why = `读不出来：${r.unreadable}`;
+  const hint = newer
+    ? "这是更新的核心写的会话。用那个核心打开它——**别删**，删了里面的记录就没了。"
+    : "这份配置坏了。重写它就好；历史那份（history.jsonl）不会因此消失。";
+  const runtime = h("span.pr-runtime.num", "");
+  const li = h("li.prog-li", { role: "treeitem", "aria-selected": "false", "aria-level": depth + 1, style: depth ? { "--tree-depth": depth } : null },
+    h("span.pr-toggle", { "aria-hidden": "true" }),
+    h(`button.prog-row.st-idle.errored${depth ? ".child" : ""}`, {
+      type: "button",
+      title: `${id} · ${why}\n${hint}`,
+      onclick: () => toast(why + "。" + hint, newer ? "warn" : "err", 9000),
+    },
+      depth ? h("span.pr-tree", { "aria-hidden": "true" }, "↳") : null,
+      h("span.pr-glyph", { "aria-hidden": "true" }, "✕"),
+      h("span.pr-main",
+        h("span.pr-title", h("i.dim", "会话 " + id.slice(0, 6))),
+        h("span.pr-meta",
+          h("span", why),
+          runtime,
+          S.archived.has(id) ? h("span", "已归档") : null)));
+  (S.runtimeNodes || (S.runtimeNodes = new Map())).set(id, runtime);
   return li;
 }
 

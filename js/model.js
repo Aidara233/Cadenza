@@ -162,6 +162,10 @@ async function refreshSessionsNow() {
     seen.add(r.sessionId);
     const prev = app.sessions.get(r.sessionId);
     const next = { ...prev, ...r, title: r.title, ask: r.ask?.askId ? r.ask : null, archivedAt: r.archivedAt || null };
+    // ⚠️ `unreadable` 那一格**必须显式重置**：`{...prev, ...r}` 只覆盖「r 里有的键」，
+    // 而读得出来的行**根本没有这个键** ⇒ 一个曾经读不出来、后来（换了核心/修好了）读得出来的会话
+    // 会把旧值留在那份合并里，节目单上一直写着「读不出来」，直到刷新页面。
+    next.unreadable = r.unreadable || null;
     // 子会话关系来自快照；核心字段可能在旧构建中缺省，缺省时保留已知关系。
     if (prev?.parentSessionId && !("parentSessionId" in r)) next.parentSessionId = prev.parentSessionId;
     // /sessions 不携带前端的持续时间字段；快照合并必须保留，否则 15 秒轮询会把运行计时冲掉。
@@ -219,7 +223,9 @@ function syncSubscriptions() {
   subscribedProjects = want;
 
   const ws = new Set();
-  for (const r of app.sessions.values()) if (r.active || r.status !== "Idle" || r.sessionId === app.current) ws.add(r.sessionId);
+  // ⚠️ 读不出来的那一行（`status: "Unreadable"`）**不订阅**：它根本没有流可听，而下面那条
+  // `status !== "Idle"` 会把它当成「值得听」的那一类拉进来（订阅一个不存在的流是空转）。
+  for (const r of app.sessions.values()) if (!r.unreadable && (r.active || r.status !== "Idle" || r.sessionId === app.current)) ws.add(r.sessionId);
   for (const id of ws) if (!subscribedSessions.has(id) && id !== app.current) app.core.subscribe("session:" + id);
   for (const id of subscribedSessions) if (!ws.has(id) && id !== app.current) app.core.unsubscribe("session:" + id);
   subscribedSessions = ws;
