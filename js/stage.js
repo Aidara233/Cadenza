@@ -508,7 +508,7 @@ function unreadableRow(r, depth = 0) {
         h("span.pr-meta",
           h("span", why),
           runtime,
-          S.archived.has(id) ? h("span", "已归档") : null)));
+          S.archived.has(id) ? h("span", "已归档") : null))));
   (S.runtimeNodes || (S.runtimeNodes = new Map())).set(id, runtime);
   return li;
 }
