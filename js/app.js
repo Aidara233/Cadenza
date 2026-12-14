@@ -322,6 +322,13 @@ function jumpToCue() {
   setCurrent(first.sessionId);
 }
 
+/**
+ * 状态栏。⚠️ **只在这一条栏自己的内容变了时重建**（2026-12-06）：它原来挂在 `sessions` 广播上
+ * （任何一条行事件都来一发），拿到的却只有「会话数 / 在内存 / 演奏中」和两个帧计数——
+ * 前者绝大多数时候不变，后者**一直在变**。所以：整条按签名判，签名不变就只改帧计数那一格的两个数
+ * （`replaceChildren` 两个文本节点，比重建整条便宜得多，也不会让光标 / 选中丢在别处）。
+ */
+let statusSig = "";
 function renderStatus() {
   tag("L:status");
   const sb = $("#statusbar");
@@ -329,6 +336,29 @@ function renderStatus() {
   const running = rows.filter((r) => r.status === "Running").length;
   const active = rows.filter((r) => r.active).length;
   const i = app.core?.info;
+  const frames = () => sb.querySelector(".sb-frames");
+  // 帧计数只改那两格 `<b>` 的字：**不换节点**（`replaceChildren` 也算一次结构变化，
+  // 而这两个数每秒都在动，一次重建 8 个节点纯属白烧）。
+  const paintFrames = () => {
+    const f = frames();
+    if (!f) return;
+    const bs = f.querySelectorAll("b");
+    if (bs.length !== 2) {
+      f.replaceChildren("帧 ↓", h("b", fmtNum(app.core?.stats.in)), " ↑", h("b", fmtNum(app.core?.stats.out)));
+      return;
+    }
+    const inn = fmtNum(app.core?.stats.in), out = fmtNum(app.core?.stats.out);
+    if (bs[0].textContent !== inn) bs[0].textContent = inn;
+    if (bs[1].textContent !== out) bs[1].textContent = out;
+  };
+  // 签名里**不含**帧计数：那两个数每来一帧就变，而它们只需要改自己那一个节点。
+  const sig = [
+    VERSION, app.core?.displayUrl || "", app.core?.via || "",
+    i?.coreVersion || "", i?.authRequired ? 1 : 0, app.core?.authOwner || "", app.core?.token ? 1 : 0,
+    rows.length, active, running, app.providers.length, i?.workingDirectory || "",
+  ].join("|");
+  if (sig === statusSig) { paintFrames(); tag("L:status:out"); return; }
+  statusSig = sig;
   tag("L:status:swap");
   swap(sb,
     // ⚠️ **这一格是「页面自己」的版本**：`js/version.js`，发布时盖章写入；源码目录里是 `dev`

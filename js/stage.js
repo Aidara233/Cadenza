@@ -16,6 +16,9 @@ const S = {
   head: null, tlRoot: null, cues: null, composer: null, input: null, perf: null,
   mixRoot: null,
   tl: null, tlId: null, snap: null, topic: null, perfTimer: 0, retryNote: null,
+  // 头部**已经画出去**的那份签名（见 `headSignature`）。换掉 head DOM 的地方都必须把它清空，
+  // 否则下一次「内容没变」的判断会拿旧签名放行，屏幕上留下的是骨架 / 空白。
+  headSig: "",
   // 归档那一份归 model 管（拉取与对账都在它那里，见 `refreshSessions`）；节目单只读它决定画不画。
   archived: app.archived,
   collapsed: new Set(store.get("collapsedProjects", [])),
@@ -130,8 +133,12 @@ export function mountStage(root) {
   mixer.mount(S.mixRoot);
 
   // One source: every status-bearing piece of the stage redraws from the shared row.
-  app.bus.on("sessions", onRows);
-  app.bus.on("approvals", () => { renderList(); renderCues(); if (!app.current) renderIdle(); });
+  // 行变了 ⇒ 整块重画。**合并到一帧**：一次运行里 `session.phase` / `step.begin` / `step.end` /
+  // `approval.*` 会连着来（核心每步就发好几条），每条都同步重画一遍节目单 + 头部 + 概览
+  // 是白算——而且头部整块换掉会顺手扔掉焦点与 hover。
+  // ⚠️ 只合并这两条**广播**；`open()` 那些直接调用仍然同步（点一行必须立刻见到头部）。
+  app.bus.on("sessions", () => queueRows(false));
+  app.bus.on("approvals", () => queueRows(true));
   // 任务表变了（拉到了新清单 / 有任务起落）⇒ 标题栏那个 chip 得跟着变，别等下一次 onRows。
   app.bus.on("jobs", () => { if (app.current && S.snap) renderHead(); });
   app.bus.on("current", (id) => open(id));
@@ -617,6 +624,7 @@ async function open(id) {
   // 换了会话就回到会话屏（从节目单里点一行走的就是这条路——不回来，新会话会在列表屏背后打开）。
   if (S.screen !== "session") goScreen("session", false);
   swap(S.head, headSkeleton(id));
+  S.headSig = "";                                  // 头部换了 DOM ⇒ 旧签名作废（见 headSignature）
   swap(S.tlRoot, h("div.tl-loading", h("div.tll-bars", h("i"), h("i"), h("i"), h("i")), h("span", "调音中…")));
   clear(S.cues);
   S.composer.hidden = false;
@@ -706,6 +714,7 @@ function renderIdle() {
   const waiting = [...app.approvals.values()];
   const recent = [...app.sessions.values()].slice(0, 6);
   swap(S.head);
+  S.headSig = "";                                  // 头部空了 ⇒ 旧签名作废（见 headSignature）
   clear(S.about);
   S.composer.hidden = true;
   clear(S.cues);
@@ -727,10 +736,53 @@ function headSkeleton(id) {
   return h("div.sh-main", h("div.eyebrow", "Movement"), h("h1.sh-title", titleOf(id)));
 }
 
+/**
+ * 头部**会显示**的那些格拼成一行签名（判据与 `renderHead` 里读的是同一批字段）。
+ *
+ * 为什么要它（2026-12-06）：`renderHead` 是 `swap(S.head, …)` —— **整块重建**，
+ * 一次几十个节点（带子会话面板或任务 chip 时更多），原来是**任何一条行事件**都重画一遍，
+ * 而绝大多数时候面板上的字一个都没变。所以先比一比：一样就直接返回。
+ * ⚠️ 加字段时两边必须一起改：签名漏一格，那一格就会**停住不更新**（比多画一遍糟得多）。
+ * 判据就是这份清单——`renderHead` 里读的东西必须全在这儿。
+ */
+function headSignature(id) {
+  const snap = S.snap || {};
+  const spec = snap.spec || {};
+  const row = app.sessions.get(id) || {};
+  const parentId = spec.parentSessionId || "";
+  const parent = parentId ? app.sessions.get(parentId) : null;
+  const jobs = mixer.jobsSummary(id);
+  const kids = childrenOf(id);
+  return [
+    id,
+    spec.title || "", spec.projectKey || row.projectKey || "",
+    spec.model?.providerId || "", spec.model?.modelId || "",
+    snap.state?.turn ?? row.turn ?? 0,
+    phaseOf(id),
+    (snap.goal?.active || row.goal?.active) ? 1 : 0,
+    parentId, parent ? parent.title || "" : "",
+    spec.depth ?? "",
+    // 子会话面板那一列：谁、叫什么、第几小节、什么相位、在不在等、归档没有、是不是正开着
+    kids.map((k) => [k.sessionId, k.title || "", k.turn, phaseOf(k.sessionId),
+      k.ask ? 1 : 0, S.archived.has(k.sessionId) ? 1 : 0, k.sessionId === app.current ? 1 : 0].join("~")).join(";"),
+    kids.length, kids.filter((k) => !S.archived.has(k.sessionId)).length,
+    S.kidsOpen.has(id) ? 1 : 0,
+    spec.systemPromptPreset || "",
+    // 归档那句是 `fmtAgo`（相对时间）：用原值，不用算好的那句话——时间自己走不叫「变了」
+    spec.archivedAt || "",
+    row.active === false ? 0 : 1,
+    spec.workingDirectory || "",
+    jobs ? jobs.running + "/" + jobs.total : "-",
+  ].join("|");
+}
+
 function renderHead() {
   const id = app.current;
   const snap = S.snap;
   if (!id || !snap) return;
+  const sig = headSignature(id);
+  if (sig === S.headSig) { tag("L:head:skip"); return; }
+  S.headSig = sig;
   tag("L:head");
   const row = app.sessions.get(id) || {};
   const spec = snap.spec || {};
@@ -818,6 +870,11 @@ function renderHead() {
 function renderAbout() {
   const id = app.current;
   if (!S.about || !id) return;
+  // ⚠️ 这一屏只在手机上（≤760）的「概览」屏可见，桌面上它是 `display: none`。
+  // 原来 `renderHead` 每画一次头部就顺带把这一整块看不见的 DOM 重建一遍（≈60 个节点），
+  // 而任何一条行事件都会走那里。⇒ 只在真的要看这一屏时画；切过来的那一刻
+  // `setStageScreen` 会自己调一次（见上），不会留下一个空屏。
+  if (S.screen !== "about") return;
   const spec = S.snap?.spec || {};
   const row = app.sessions.get(id) || {};
   const st = STATUS[phaseOf(id)] || STATUS.idle;
@@ -1180,15 +1237,37 @@ function providerTimeoutFix(seconds) {
   return h("div.mt", btn);
 }
 
-/** Everything on the stage that shows "running / waiting / retrying" redraws from the shared row here. */
-function onRows() {
-  // 面包屑：卡死时最后那条就是「进得去、出不来」的扇出步骤（`postMessage` 在调用时就送达 Worker，
-  // 所以即使主线程紧接着卡死，这一条也留得住）。
-  tag("L:list");
-  renderList();
-  if (!app.current) { renderIdle(); return; }
-  if (S.snap) { tag("L:head"); renderHead(); tag("L:perf"); renderPerf(); }
+/**
+ * 「有一行变了」的扇出**合并到一帧**。
+ *
+ * 为什么要有这条闸（2026-12-06）：核心每步会连着发 `session.phase` / `step.begin` / `step.end` /
+ * `approval.*`，`onRows` 原来对**每一条**都跑一遍 `renderList()`（整棵节目单对账）+ `renderHead()`
+ * （整块头部连同概览屏一起重建）。内容多数时候一个字都没变，画的却是同一块 DOM：白算，
+ * 而且整块换掉意味着焦点、hover、`title` 提示全部重来一次。
+ * ⇒ 现在同一帧里只画一次（帧率天花板 = 屏幕的帧率），最后一条事件之后最多等一帧。
+ * ⚠️ 页面隐藏时 rAF 不跑：那时本来就没人看，切回来时挂起的那一次会立刻补上。
+ */
+const RQ = { raf: 0, cues: false };
+
+function queueRows(withCues) {
+  if (withCues) RQ.cues = true;
+  if (RQ.raf) return;
+  RQ.raf = requestAnimationFrame(flushRows);
 }
+
+function flushRows() {
+  RQ.raf = 0;
+  const cues = RQ.cues;
+  RQ.cues = false;
+  tag("L:rows");
+  renderList();
+  if (cues) renderCues();
+  if (!app.current) { renderIdle(); return; }
+  if (S.snap) { renderHead(); renderPerf(); }
+}
+
+/** Everything on the stage that shows "running / waiting / retrying" redraws from the shared row here. */
+function onRows() { queueRows(false); }
 
 // ---------------- performance indicator ----------------
 let perfKey = "";
@@ -1248,10 +1327,11 @@ const saveDraft = debounce(() => {
 function syncComposer() {
   const ph = phaseOf(app.current);
   const run = ph === "generating" || ph === "tools";
-  S.stopBtn.hidden = !run;
-  S.qInfo.textContent = run
-    ? (ph === "tools" ? "排练中；发送 = 排进队列" : "谱曲中发送 = 排进队列，下一步推进")
-    : "";
+  // ⚠️ 先比再写：这两个都是**每次行广播**都会走到的格子，`hidden = false` 或写一段一样的
+  // 文字也会记一次属性 / 文本变化（而它多半一个字都没变）。
+  if (S.stopBtn.hidden === run) S.stopBtn.hidden = !run;
+  const text = run ? (ph === "tools" ? "排练中；发送 = 排进队列" : "谱曲中发送 = 排进队列，下一步推进") : "";
+  if (S.qInfo.textContent !== text) S.qInfo.textContent = text;
 }
 
 // ---- 附件：加、画、清 ----

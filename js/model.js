@@ -157,10 +157,15 @@ async function refreshSessionsNow() {
   catch { return; }
   const all = Array.isArray(rows) ? rows.slice() : [];
   if (app.showArchived) all.push(...await fetchArchivedRows());
+  // 「这份快照到底改了什么」——什么都没改就**不发广播**（见函数末尾那段）。
+  // 判据是**视图真的会读的那些格**（节目单 / 头部 / 顶栏 / 标签题都读这张表）：多一格就多一次
+  // 无谓的比对，少一格则那一格会停住不刷新。
+  let changed = false;
   const seen = new Set();
   for (const r of all) {
     seen.add(r.sessionId);
     const prev = app.sessions.get(r.sessionId);
+    const before = rowKey(prev);
     const next = { ...prev, ...r, title: r.title, ask: r.ask?.askId ? r.ask : null, archivedAt: r.archivedAt || null };
     // ⚠️ `unreadable` 那一格**必须显式重置**：`{...prev, ...r}` 只覆盖「r 里有的键」，
     // 而读得出来的行**根本没有这个键** ⇒ 一个曾经读不出来、后来（换了核心/修好了）读得出来的会话
@@ -180,6 +185,7 @@ async function refreshSessionsNow() {
       next.retry = null; next.stepAt = null;
     }
     app.sessions.set(r.sessionId, next);
+    if (before !== rowKey(next)) changed = true;
     // 行说它归档了 ⇒ 记进本地那份；说没归档 ⇒ 忘掉。这是归档/取消归档（可能是别的窗口干的）
     // 唯一会对账的地方：行的 `ArchivedAt` 是核心关于这一条的事实。
     markArchived(r.sessionId, !!r.archivedAt);
@@ -187,9 +193,11 @@ async function refreshSessionsNow() {
   // ⚠️ 归档的在新契约里不在 `/sessions` 里 ⇒「没出现在列表里」不再等于「它没了」。
   // 正在打开的那一场必须留着，否则一取消勾选、或者 15 秒那一轮轮询，头部就按「没有这一行」画
   // （相位、运行计时、子会话关系全掉）。真被删掉的会话，`current` 早被 `del()` 清空了。
-  for (const id of [...app.sessions.keys()]) if (!seen.has(id) && id !== app.current) app.sessions.delete(id);
-  for (const pk of pks) if (!app.projects.has(pk)) app.projects.set(pk, { pk, dir: dirs[pk] || null });
-  for (const pk of [...app.projects.keys()]) if (!pks.includes(pk)) app.projects.delete(pk);
+  for (const id of [...app.sessions.keys()]) if (!seen.has(id) && id !== app.current) { app.sessions.delete(id); changed = true; }
+  for (const pk of pks) if (!app.projects.has(pk)) { app.projects.set(pk, { pk, dir: dirs[pk] || null }); changed = true; }
+  for (const pk of [...app.projects.keys()]) if (!pks.includes(pk)) { app.projects.delete(pk); changed = true; }
+
+  const asksBefore = askKey();
 
   // Asks seen in the list but not via events (e.g. after a core restart): keep a partial entry.
   for (const r of app.sessions.values()) {
@@ -205,10 +213,33 @@ async function refreshSessionsNow() {
     if (!r || r.ask?.askId !== askId) app.approvals.delete(askId);
   }
   syncSubscriptions();
-  app.bus.emit("sessions");
-  app.bus.emit("approvals");
+  // ⚠️ **没改就不广播**（2026-12-06）：15 秒那一轮轮询在闲着的页面上拿回来的是一模一样的东西，
+  // 而一次 `emit("sessions")` 会让舞台整棵节目单对账、头部整块重画、状态栏与顶栏各重画一遍。
+  // 「刷新频率太高、渲染负担没必要」的很大一部分就是这条——**数据没变，却按变了一样重画**。
+  // 事件那条路（`onGlobalEvent`）不受影响：它只在真的改了行的时候才 emit。
+  if (changed) { app.bus.emit("sessions"); tag("E:sessions"); }
+  if (askKey() !== asksBefore) { app.bus.emit("approvals"); tag("E:approvals"); }
   tag("T:refresh:out");
 }
+
+/**
+ * 一行里**视图会读**的那些格拼成一行签名（`refreshSessionsNow` 用它判断「这份快照改了什么」）。
+ * 只放这些格：`retry` / `stepAt` / `runSince` / `doneAt` / `lastError` 是本地由事件推出来的，
+ * 快照会保留或清掉它们（清掉也是可见的变化，所以要带上）。
+ */
+function rowKey(r) {
+  if (!r) return "";
+  return [
+    r.status, r.turn, r.title, r.parentSessionId, r.projectKey,
+    r.archivedAt, r.unreadable, r.active === false ? 0 : 1,
+    r.ask?.askId, r.ask?.kind, r.ask?.deadlineAt,
+    r.retry ? r.retry.attempt + "/" + r.retry.max : "", r.stepAt || 0,
+    r.runSince ? 1 : 0,
+  ].join("\u0001");
+}
+
+/** 询问表里**有哪几条**（内容由 `approval.requested` 带进来，这里只同步「谁还在等着」）。 */
+const askKey = () => [...app.approvals.keys()].sort().join(",");
 
 // ---------------- subscriptions ----------------
 // project:* for list changes; session:* for every session that is in memory (only those can run)
